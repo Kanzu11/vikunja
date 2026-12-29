@@ -282,6 +282,9 @@ func getAllRawProjects(s *xorm.Session, a web.Auth, search string, page int, per
 		return nil, 0, 0, err
 	}
 
+	// totalItems counts the real projects plus the favorites pseudo
+	// project, which is also where the saved filters start in the
+	// combined list.
 	prs, resultCount, totalItems, err := getRawProjectsForUser(
 		s,
 		&projectOptions{
@@ -303,11 +306,35 @@ func getAllRawProjects(s *xorm.Session, a web.Auth, search string, page int, per
 		return nil, 0, 0, err
 	}
 
-	if len(savedFiltersProject) > 0 {
-		prs = append(prs, savedFiltersProject...)
+	savedFiltersPage := pseudoProjectsForPage(savedFiltersProject, totalItems, page, perPage)
+	prs = append(prs, savedFiltersPage...)
+	resultCount += len(savedFiltersPage)
+	totalItems += int64(len(savedFiltersProject))
+
+	return prs, resultCount, totalItems, nil
+}
+
+// pseudoProjectsForPage returns the part of a pseudo project segment that
+// falls on the requested page. Pseudo projects (favorites, saved filters)
+// follow the real projects in the list, so segmentStart is the number of
+// entries before the segment. A page below 1 means no pagination.
+func pseudoProjectsForPage(pseudoProjects []*Project, segmentStart int64, page int, perPage int) []*Project {
+	limit, start := getLimitFromPageIndex(page, perPage)
+	if limit <= 0 {
+		return pseudoProjects
 	}
 
-	return prs, resultCount, totalItems, err
+	pageStart := int64(start)
+	pageEnd := pageStart + int64(limit)
+	segmentEnd := segmentStart + int64(len(pseudoProjects))
+
+	from := max(pageStart, segmentStart)
+	to := min(pageEnd, segmentEnd)
+	if from >= to {
+		return nil
+	}
+
+	return pseudoProjects[from-segmentStart : to-segmentStart]
 }
 
 // ListAllProjectsOptions always includes archived projects.
@@ -728,7 +755,11 @@ func getRawProjectsForUser(s *xorm.Session, opts *projectOptions) (projects []*P
 	if favoriteCount > 0 {
 		favoritesProject := &Project{}
 		*favoritesProject = FavoritesPseudoProject
-		allProjects = append(allProjects, favoritesProject)
+		// The favorites pseudo project follows the real projects in the
+		// combined list, so it only belongs on the page holding that
+		// position and it counts toward the total.
+		allProjects = append(allProjects, pseudoProjectsForPage([]*Project{favoritesProject}, totalItems, opts.page, opts.perPage)...)
+		totalItems++
 	}
 
 	if len(allProjects) == 0 {

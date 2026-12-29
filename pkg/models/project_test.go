@@ -1130,6 +1130,88 @@ func TestProject_ReadAll(t *testing.T) {
 		assert.Equal(t, int64(-1), ls[0].ID)
 		assert.Equal(t, int64(-2), ls[1].ID)
 	})
+	t.Run("pagination counts and slices pseudo projects", func(t *testing.T) {
+		// Regression test for #4931. User 1 has 26 real projects, the
+		// favorites pseudo project (-1), and one saved filter (-2). The
+		// pseudo projects sit at the end of the combined list, so they
+		// belong on the last page only and count toward the total.
+		db.LoadAndAssertFixtures(t)
+
+		readPage := func(page int, perPage int) (ids []int64, resultCount int, totalItems int64) {
+			s := db.NewSession()
+			defer s.Close()
+			project := Project{}
+			result, resultCount, totalItems, err := project.ReadAll(s, &user.User{ID: 1}, "", page, perPage)
+			require.NoError(t, err)
+			projects := result.([]*Project)
+			ids = make([]int64, 0, len(projects))
+			for _, p := range projects {
+				ids = append(ids, p.ID)
+			}
+			return ids, resultCount, totalItems
+		}
+
+		allIDs, allResultCount, allTotal := readPage(0, 0)
+		require.Len(t, allIDs, 28)
+		assert.Equal(t, 28, allResultCount)
+		assert.Equal(t, int64(28), allTotal)
+		assert.Equal(t, []int64{-1, -2}, allIDs[26:])
+
+		page1IDs, page1ResultCount, page1Total := readPage(1, 14)
+		require.Len(t, page1IDs, 14)
+		assert.Equal(t, 14, page1ResultCount)
+		assert.Equal(t, int64(28), page1Total)
+		assert.NotContains(t, page1IDs, int64(-1))
+		assert.NotContains(t, page1IDs, int64(-2))
+
+		page2IDs, page2ResultCount, page2Total := readPage(2, 14)
+		require.Len(t, page2IDs, 14)
+		assert.Equal(t, 14, page2ResultCount)
+		assert.Equal(t, int64(28), page2Total)
+		assert.Equal(t, []int64{-1, -2}, page2IDs[12:])
+
+		page3IDs, page3ResultCount, page3Total := readPage(3, 14)
+		assert.Empty(t, page3IDs)
+		assert.Equal(t, 0, page3ResultCount)
+		assert.Equal(t, int64(28), page3Total)
+
+		assert.Equal(t, allIDs, append(page1IDs, page2IDs...))
+	})
+	t.Run("pagination with only pseudo projects", func(t *testing.T) {
+		// The search matches the saved filter but no real project. The
+		// favorites pseudo project is still listed, so the combined list
+		// is [-1, -2] and each entry gets its own page at per_page=1.
+		db.LoadAndAssertFixtures(t)
+
+		readPage := func(page int) (ids []int64, resultCount int, totalItems int64) {
+			s := db.NewSession()
+			defer s.Close()
+			project := Project{}
+			result, resultCount, totalItems, err := project.ReadAll(s, &user.User{ID: 1}, "testfilter", page, 1)
+			require.NoError(t, err)
+			projects := result.([]*Project)
+			ids = make([]int64, 0, len(projects))
+			for _, p := range projects {
+				ids = append(ids, p.ID)
+			}
+			return ids, resultCount, totalItems
+		}
+
+		page1IDs, page1ResultCount, page1Total := readPage(1)
+		assert.Equal(t, []int64{-1}, page1IDs)
+		assert.Equal(t, 1, page1ResultCount)
+		assert.Equal(t, int64(2), page1Total)
+
+		page2IDs, page2ResultCount, page2Total := readPage(2)
+		assert.Equal(t, []int64{-2}, page2IDs)
+		assert.Equal(t, 1, page2ResultCount)
+		assert.Equal(t, int64(2), page2Total)
+
+		page3IDs, page3ResultCount, page3Total := readPage(3)
+		assert.Empty(t, page3IDs)
+		assert.Equal(t, 0, page3ResultCount)
+		assert.Equal(t, int64(2), page3Total)
+	})
 	t.Run("archived propagation aggregation", func(t *testing.T) {
 		// Regression test for #2589. Child projects of archived parents carry
 		// is_archived themselves; getAllProjectsForUser must return that flag and
@@ -1208,6 +1290,38 @@ func TestProject_ReadAll(t *testing.T) {
 
 		assert.ElementsMatch(t, expected, paged)
 	})
+}
+
+func TestPseudoProjectsForPage(t *testing.T) {
+	pseudo := []*Project{
+		{ID: -2},
+		{ID: -3},
+		{ID: -4},
+	}
+
+	ids := func(projects []*Project) []int64 {
+		result := make([]int64, 0, len(projects))
+		for _, p := range projects {
+			result = append(result, p.ID)
+		}
+		return result
+	}
+
+	// Three real projects and favorites come first, so the saved filters
+	// start at index 4 of the combined list.
+	assert.Empty(t, ids(pseudoProjectsForPage(pseudo, 4, 1, 2)))
+	assert.Empty(t, ids(pseudoProjectsForPage(pseudo, 4, 2, 2)))
+	assert.Equal(t, []int64{-2, -3}, ids(pseudoProjectsForPage(pseudo, 4, 3, 2)))
+	assert.Equal(t, []int64{-4}, ids(pseudoProjectsForPage(pseudo, 4, 4, 2)))
+	assert.Empty(t, ids(pseudoProjectsForPage(pseudo, 4, 5, 2)))
+
+	// A segment starting mid page only fills the rest of that page.
+	assert.Equal(t, []int64{-2}, ids(pseudoProjectsForPage(pseudo, 3, 2, 2)))
+	assert.Equal(t, []int64{-3, -4}, ids(pseudoProjectsForPage(pseudo, 3, 3, 2)))
+
+	// Page below 1 means no pagination.
+	assert.Equal(t, []int64{-2, -3, -4}, ids(pseudoProjectsForPage(pseudo, 4, 0, 2)))
+	assert.Equal(t, []int64{-2, -3, -4}, ids(pseudoProjectsForPage(pseudo, 4, -1, -1)))
 }
 
 func TestProject_ReadOne(t *testing.T) {
