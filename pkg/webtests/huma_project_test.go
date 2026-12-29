@@ -129,6 +129,50 @@ func TestHumaProject(t *testing.T) {
 			}
 			assert.True(t, found21, "Project 21 should be present when listing archived projects")
 		})
+		t.Run("Pagination counts pseudo projects", func(t *testing.T) {
+			// Regression test for #4931. User 1 has 26 real projects, the
+			// favorites pseudo project (-1), and one saved filter (-2), so
+			// the total is 28 and the pseudo projects end the second page
+			// at per_page=14 instead of repeating on every page.
+			testHandler := handlerFor(&testuser1)
+
+			readPage := func(page string) (ids []int64, total int64, totalPages int64) {
+				rec, err := testHandler.testReadAllWithUser(url.Values{
+					"page":     {page},
+					"per_page": {"14"},
+				}, nil)
+				require.NoError(t, err)
+				var paginated struct {
+					Items      []models.Project `json:"items"`
+					Total      int64            `json:"total"`
+					TotalPages int64            `json:"total_pages"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &paginated))
+				ids = make([]int64, 0, len(paginated.Items))
+				for _, p := range paginated.Items {
+					ids = append(ids, p.ID)
+				}
+				return ids, paginated.Total, paginated.TotalPages
+			}
+
+			page1IDs, page1Total, page1TotalPages := readPage("1")
+			require.Len(t, page1IDs, 14)
+			assert.Equal(t, int64(28), page1Total)
+			assert.Equal(t, int64(2), page1TotalPages)
+			assert.NotContains(t, page1IDs, int64(-1))
+			assert.NotContains(t, page1IDs, int64(-2))
+
+			page2IDs, page2Total, page2TotalPages := readPage("2")
+			require.Len(t, page2IDs, 14)
+			assert.Equal(t, int64(28), page2Total)
+			assert.Equal(t, int64(2), page2TotalPages)
+			assert.Equal(t, []int64{-1, -2}, page2IDs[12:])
+
+			page3IDs, page3Total, page3TotalPages := readPage("3")
+			assert.Empty(t, page3IDs)
+			assert.Equal(t, int64(28), page3Total)
+			assert.Equal(t, int64(2), page3TotalPages)
+		})
 		t.Run("Expand permissions", func(t *testing.T) {
 			testHandler := handlerFor(&testuser1)
 			rec, err := testHandler.testReadAllWithUser(url.Values{"expand": []string{"permissions"}}, nil)

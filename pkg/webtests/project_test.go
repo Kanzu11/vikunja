@@ -56,6 +56,44 @@ func TestProject(t *testing.T) {
 			require.NoError(t, err)
 			assert.JSONEq(t, page1.Body.String(), page0.Body.String())
 		})
+		t.Run("Pagination counts pseudo projects", func(t *testing.T) {
+			// Regression test for #4931. User 1 has 26 real projects, the
+			// favorites pseudo project (-1), and one saved filter (-2), so
+			// per_page=14 gives two full pages and an empty third page.
+			readPage := func(page string) (ids []int64, totalPages string, resultCount string) {
+				rec, err := testHandler.testReadAllWithUser(url.Values{
+					"page":     {page},
+					"per_page": {"14"},
+				}, nil)
+				require.NoError(t, err)
+				var projects []models.Project
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &projects))
+				ids = make([]int64, 0, len(projects))
+				for _, p := range projects {
+					ids = append(ids, p.ID)
+				}
+				return ids,
+					rec.Result().Header.Get("x-pagination-total-pages"),
+					rec.Result().Header.Get("x-pagination-result-count")
+			}
+
+			page1IDs, page1TotalPages, page1ResultCount := readPage("1")
+			require.Len(t, page1IDs, 14)
+			assert.Equal(t, "2", page1TotalPages)
+			assert.Equal(t, "14", page1ResultCount)
+			assert.NotContains(t, page1IDs, int64(-1))
+			assert.NotContains(t, page1IDs, int64(-2))
+
+			page2IDs, page2TotalPages, page2ResultCount := readPage("2")
+			require.Len(t, page2IDs, 14)
+			assert.Equal(t, "2", page2TotalPages)
+			assert.Equal(t, "14", page2ResultCount)
+			assert.Equal(t, []int64{-1, -2}, page2IDs[12:])
+
+			page3IDs, _, page3ResultCount := readPage("3")
+			assert.Empty(t, page3IDs)
+			assert.Equal(t, "0", page3ResultCount)
+		})
 		t.Run("Search", func(t *testing.T) {
 			rec, err := testHandler.testReadAllWithUser(url.Values{"s": []string{"Test1"}}, nil)
 			require.NoError(t, err)
